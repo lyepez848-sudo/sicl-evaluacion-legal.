@@ -28,7 +28,12 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.institutions) && parsed.institutions.length === 5) {
+        if (
+          parsed &&
+          Array.isArray(parsed.institutions) &&
+          parsed.institutions.length === 5 &&
+          parsed.institutions.every((i) => i && Array.isArray(i.obligations))
+        ) {
           return parsed;
         }
       }
