@@ -52,7 +52,10 @@
         <button id="btn-export-json" class="btn btn-secondary btn-sm full-width">
           ⬇ Exportar Evaluación (JSON)
         </button>
-        <button id="btn-reset-data" class="btn btn-ghost btn-sm full-width">
+        <button id="btn-export-csv" class="btn btn-secondary btn-sm full-width">
+          📊 Exportar Matriz (CSV / Excel)
+        </button>
+        <button id="btn-reset-data" class="btn btn-ghost btn-sm full-width hidden" data-curator-only>
           ↺ Restaurar Datos Base
         </button>
       </div>
@@ -72,7 +75,11 @@
             <span class="dot"></span>
             <span>Ciclo Auditoría 2026-Q4</span>
           </div>
-          <button id="btn-new-criterion" class="btn btn-primary">
+          <span id="access-mode-badge" class="mode-badge mode-public">Modo Consulta</span>
+          <button id="btn-curator-access" class="btn btn-outline">
+            🔒 Acceso Curador
+          </button>
+          <button id="btn-new-criterion" class="btn btn-primary hidden" data-curator-only>
             + Nueva Obligación Legal
           </button>
         </div>
@@ -113,6 +120,19 @@
           </div>
           <div id="dashboard-inst-cards" class="inst-cards-grid"></div>
         </div>
+
+        <div class="card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Registro de Actividad y Cambios Recientes</h2>
+              <p class="card-desc">Bitácora local de creaciones, ediciones de estado y restauraciones realizadas en el sistema</p>
+            </div>
+            <button id="btn-clear-activity" class="btn btn-outline btn-sm hidden" data-curator-only>
+              Limpiar bitácora
+            </button>
+          </div>
+          <div id="activity-log-list" class="activity-list"></div>
+        </div>
       </section>
 
       <!-- View: Institution Evaluation -->
@@ -127,7 +147,10 @@
               <p class="card-desc">Actualiza el estado de cumplimiento o abre el detalle para registrar evidencias y planes correctivos</p>
             </div>
             <div class="filter-bar">
-              <input type="search" id="search-obligations" class="input" placeholder="Buscar norma, artículo o requisito..." />
+              <input type="search" id="search-obligations" class="input" placeholder="Buscar código, norma, responsable o evidencia..." />
+              <select id="filter-institution" class="select">
+                <option value="all">Todas (5 Instituciones)</option>
+              </select>
               <select id="filter-status" class="select">
                 <option value="all">Todos los estados</option>
                 <option value="cumple">Cumple (100%)</option>
@@ -150,11 +173,11 @@
               <thead>
                 <tr>
                   <th>Código</th>
-                  <th>Norma y Periodicidad</th>
+                  <th>Norma y Responsable</th>
                   <th>Obligación, Evidencia y Verificación</th>
                   <th>Peso</th>
                   <th>Riesgo / Exposición</th>
-                  <th>Vencimiento</th>
+                  <th>Límite y Remediación</th>
                   <th>Estado</th>
                   <th>Acción</th>
                 </tr>
@@ -174,6 +197,7 @@
               <p class="card-desc">Obligaciones en estado "No Cumple" o "Cumple Parcial" en las 5 instituciones</p>
             </div>
             <div class="filter-bar">
+              <input type="search" id="findings-search" class="input" placeholder="Buscar código, norma, responsable o evidencia..." />
               <select id="findings-filter-inst" class="select">
                 <option value="all">Las 5 instituciones</option>
               </select>
@@ -183,6 +207,11 @@
                 <option value="Alto">Alto</option>
                 <option value="Medio">Medio</option>
                 <option value="Bajo">Bajo</option>
+              </select>
+              <select id="findings-filter-status" class="select">
+                <option value="all">Todos los hallazgos</option>
+                <option value="nocumple">No Cumple (0%)</option>
+                <option value="parcial">Cumple Parcial (50%)</option>
               </select>
             </div>
           </div>
@@ -198,9 +227,14 @@
               <h2>Acta e Informe Consolidado de Cumplimiento Legal</h2>
               <p class="card-desc">Resumen ejecutivo listo para comité de auditoría o impresión</p>
             </div>
-            <button id="btn-print-report" class="btn btn-primary">
-              🖨 Imprimir / Guardar PDF
-            </button>
+            <div class="report-actions">
+              <button id="btn-report-csv" class="btn btn-outline btn-sm">
+                📊 Exportar CSV
+              </button>
+              <button id="btn-print-report" class="btn btn-primary">
+                🖨 Imprimir / Guardar PDF
+              </button>
+            </div>
           </div>
           <div id="report-content" class="report-body"></div>
         </div>
@@ -226,6 +260,10 @@
       <form id="form-detail" class="modal-body">
         <input type="hidden" id="detail-inst-id" />
         <input type="hidden" id="detail-item-id" />
+
+        <div id="detail-readonly-banner" class="readonly-banner hidden">
+          Modo consulta activo: puedes revisar la trazabilidad completa. Activa <strong>Acceso Curador</strong> para editar.
+        </div>
 
         <div class="detail-meta-box" id="detail-meta-box"></div>
 
@@ -274,8 +312,8 @@
         </label>
 
         <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close-modal="modal-detail">Cancelar</button>
-          <button type="submit" class="btn btn-primary">Guardar Evaluación</button>
+          <button type="button" id="detail-cancel-btn" class="btn btn-ghost" data-close-modal="modal-detail">Cancelar</button>
+          <button type="submit" id="detail-save-btn" class="btn btn-primary">Guardar Evaluación</button>
         </div>
       </form>
     </div>
@@ -348,6 +386,33 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="modal-new">Cancelar</button>
           <button type="submit" class="btn btn-primary">Agregar Obligación</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Curator Access -->
+  <div id="modal-curator" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-curator-title">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <div>
+          <div class="badge badge-primary">Control de Edición</div>
+          <h3 id="modal-curator-title">Acceso Curador</h3>
+        </div>
+        <button class="icon-btn" data-close-modal="modal-curator" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="form-curator" class="modal-body">
+        <p class="card-desc" style="margin:0">
+          Ingresa la clave/PIN de curador para habilitar la creación, edición y restauración de obligaciones legales.
+        </p>
+        <label class="field">
+          <span>Clave / PIN de Curador</span>
+          <input type="password" id="curator-pin-input" class="input" placeholder="Ingresa la clave de curador" autocomplete="current-password" required />
+        </label>
+        <div id="curator-error" class="form-error hidden" role="alert"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-curator">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Activar Edición</button>
         </div>
       </form>
     </div>

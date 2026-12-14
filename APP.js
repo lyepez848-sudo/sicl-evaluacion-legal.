@@ -1,5 +1,81 @@
 (function () {
-  const STORAGE_KEY = "sicl_5_instituciones_v2";
+  /**
+   * Configuración de Acceso Curador (edición).
+   * Nota: En un sitio estático la clave vive en el cliente; para seguridad real en
+   * producción con múltiples curadores, mueve esta validación a Supabase Auth o un backend.
+   * Clave/PIN por defecto: "SICL-2026"
+   */
+  const CURATOR_CONFIG = {
+    defaultPin: "SICL-2026",
+    sessionKey: "sicl_curator_session_v1"
+  };
+
+  /**
+   * Capa de persistencia desacoplada (LocalStorage + datos base precargados).
+   * Para persistencia compartida entre todos los usuarios (por ejemplo Supabase o API REST),
+   * reemplaza los métodos de `DataStore` por llamadas asíncronas (`fetch` / SDK)
+   * conservando el mismo formato de `state` y `activityLog`.
+   */
+  const DataStore = {
+    STORAGE_KEY: "sicl_5_instituciones_v2",
+    ACTIVITY_KEY: "sicl_activity_log_v1",
+    MAX_ACTIVITY: 50,
+
+    loadState() {
+      try {
+        const raw = localStorage.getItem(this.STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (
+            parsed &&
+            Array.isArray(parsed.institutions) &&
+            parsed.institutions.length === 5 &&
+            parsed.institutions.every((i) => i && Array.isArray(i.obligations))
+          ) {
+            return parsed;
+          }
+        }
+      } catch (_) {
+        // Fallback to initial dataset
+      }
+      return deepClone(window.INITIAL_COMPLIANCE_DATA);
+    },
+
+    saveState(nextState) {
+      try {
+        localStorage.setItem(this.STORAGE_KEY, JSON.stringify(nextState));
+      } catch (_) {
+        // Ignore storage quota issues
+      }
+    },
+
+    resetState() {
+      const fresh = deepClone(window.INITIAL_COMPLIANCE_DATA);
+      this.saveState(fresh);
+      return fresh;
+    },
+
+    loadActivityLog() {
+      try {
+        const raw = localStorage.getItem(this.ACTIVITY_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch (_) {
+        // Fallback to empty log
+      }
+      return [];
+    },
+
+    saveActivityLog(entries) {
+      try {
+        localStorage.setItem(this.ACTIVITY_KEY, JSON.stringify(entries.slice(0, this.MAX_ACTIVITY)));
+      } catch (_) {
+        // Ignore storage quota issues
+      }
+    }
+  };
 
   const STATUS_META = {
     cumple: { label: "Cumple", factor: 1, badgeClass: "badge-ok" },
@@ -15,7 +91,9 @@
     "Bajo": "badge-neutral"
   };
 
-  let state = loadState();
+  let state = DataStore.loadState();
+  let activityLog = DataStore.loadActivityLog();
+  let isCurator = loadCuratorSession();
   let activeView = "dashboard";
   let activeInstitutionId = state.institutions[0]?.id || "";
 
@@ -23,32 +101,80 @@
     return JSON.parse(JSON.stringify(obj));
   }
 
-  function loadState() {
+  function loadCuratorSession() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (
-          parsed &&
-          Array.isArray(parsed.institutions) &&
-          parsed.institutions.length === 5 &&
-          parsed.institutions.every((i) => i && Array.isArray(i.obligations))
-        ) {
-          return parsed;
-        }
+      return sessionStorage.getItem(CURATOR_CONFIG.sessionKey) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setCuratorSession(enabled) {
+    isCurator = Boolean(enabled);
+    try {
+      if (isCurator) {
+        sessionStorage.setItem(CURATOR_CONFIG.sessionKey, "1");
+      } else {
+        sessionStorage.removeItem(CURATOR_CONFIG.sessionKey);
       }
     } catch (_) {
-      // Fallback to initial dataset
+      // Ignore sessionStorage restrictions
     }
-    return deepClone(window.INITIAL_COMPLIANCE_DATA);
   }
 
   function saveState() {
+    DataStore.saveState(state);
+  }
+
+  function recordActivity(actionType, target, detail) {
+    const entry = {
+      id: `ACT-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actionType,
+      target,
+      detail
+    };
+    activityLog = [entry, ...activityLog].slice(0, DataStore.MAX_ACTIVITY);
+    DataStore.saveActivityLog(activityLog);
+  }
+
+  function formatTimestamp(iso) {
+    if (!iso) return "Fecha no registrada";
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return new Date(iso).toLocaleString("es-ES", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
     } catch (_) {
-      // Ignore storage quota issues
+      return String(iso);
     }
+  }
+
+  function safeText(val, fallback) {
+    const text = String(val ?? "").trim();
+    return text || fallback;
+  }
+
+  function getRemediationInfo(item) {
+    const status = item?.status || "nocumple";
+    const deadline = String(item?.deadline || "").trim();
+    const today = new Date().toISOString().slice(0, 10);
+
+    if (status === "cumple") {
+      return { label: "Cumplido", badgeClass: "badge-ok" };
+    }
+    if (status === "noaplica") {
+      return { label: "Excluido", badgeClass: "badge-neutral" };
+    }
+    if (deadline && deadline < today) {
+      return { label: "Plazo vencido", badgeClass: "badge-bad" };
+    }
+    return status === "parcial"
+      ? { label: "En remediación", badgeClass: "badge-warn" }
+      : { label: "Requiere acción", badgeClass: "badge-bad" };
   }
 
   function esc(str) {
@@ -330,6 +456,40 @@
         `;
       })
       .join("");
+
+    renderActivityLog();
+  }
+
+  function renderActivityLog() {
+    const container = document.getElementById("activity-log-list");
+    if (!container) return;
+
+    if (!activityLog.length) {
+      container.innerHTML = `<div class="activity-empty">Sin modificaciones registradas en este navegador. Mostrando datos base precargados del ciclo ${esc(state.auditCycle)}.</div>`;
+      return;
+    }
+
+    container.innerHTML = activityLog
+      .slice(0, 10)
+      .map((entry) => {
+        const typeClass =
+          entry.actionType === "Creación"
+            ? "badge-ok"
+            : entry.actionType === "Restauración"
+            ? "badge-warn"
+            : "badge-primary";
+        return `
+          <div class="activity-item">
+            <div class="activity-main">
+              <span class="badge ${typeClass}">${esc(entry.actionType)}</span>
+              <strong>${esc(entry.target)}</strong>
+              <span class="activity-detail">${esc(entry.detail)}</span>
+            </div>
+            <span class="activity-time">${esc(formatTimestamp(entry.timestamp))}</span>
+          </div>
+        `;
+      })
+      .join("");
   }
 
   function renderScoreSvg(score, color) {
@@ -348,61 +508,111 @@
   }
 
   function renderInstitutionView() {
-    const inst = state.institutions.find((i) => i.id === activeInstitutionId) || state.institutions[0];
-    if (!inst) return;
-    activeInstitutionId = inst.id;
+    const isAllMode = activeInstitutionId === "all";
+    const selectedInst = !isAllMode
+      ? state.institutions.find((i) => i.id === activeInstitutionId) || state.institutions[0]
+      : null;
 
-    document.getElementById("institution-tabs").innerHTML = state.institutions
-      .map((item) => {
-        const m = computeInstitutionMetrics(item);
-        return `
-          <button class="inst-tab ${item.id === inst.id ? "active" : ""}" data-select-inst="${esc(item.id)}">
-            <span>${esc(item.code)} · ${esc(item.shortName)}</span>
-            <span class="badge ${item.id === inst.id ? "badge-neutral" : m.level.badge}">${m.score}%</span>
-          </button>
-        `;
-      })
-      .join("");
+    if (!isAllMode && selectedInst) {
+      activeInstitutionId = selectedInst.id;
+    }
 
-    const m = computeInstitutionMetrics(inst);
-    document.getElementById("institution-hero").innerHTML = `
-      <div>
-        <div class="inst-code">${esc(inst.code)} · ${esc(inst.sector)}</div>
-        <h2 style="margin:4px 0 0;font-size:20px">${esc(inst.name)}</h2>
-        <div class="inst-hero-meta">
-          <span>👤 ${esc(inst.officer)}</span>
-          <span>📋 ${m.total} obligaciones (100% ponderado)</span>
-          <span>⚠️ ${m.criticalBreaches} brechas críticas</span>
-          <span>💰 Exposición activa: <strong>${formatUsd(m.exposureAtRisk)}</strong></span>
+    const instFilter = document.getElementById("filter-institution");
+    if (instFilter) {
+      instFilter.innerHTML =
+        `<option value="all">Todas (5 Instituciones)</option>` +
+        state.institutions
+          .map((i) => `<option value="${esc(i.id)}">${esc(i.code)} · ${esc(i.shortName)}</option>`)
+          .join("");
+      instFilter.value = activeInstitutionId || "all";
+    }
+
+    document.getElementById("institution-tabs").innerHTML =
+      `<button class="inst-tab ${isAllMode ? "active" : ""}" data-select-inst="all">
+        <span>Todas (5)</span>
+        <span class="badge ${isAllMode ? "badge-neutral" : "badge-primary"}">${computeGlobalMetrics().avgScore}%</span>
+      </button>` +
+      state.institutions
+        .map((item) => {
+          const m = computeInstitutionMetrics(item);
+          const isCurrent = !isAllMode && item.id === selectedInst?.id;
+          return `
+            <button class="inst-tab ${isCurrent ? "active" : ""}" data-select-inst="${esc(item.id)}">
+              <span>${esc(item.code)} · ${esc(item.shortName)}</span>
+              <span class="badge ${isCurrent ? "badge-neutral" : m.level.badge}">${m.score}%</span>
+            </button>
+          `;
+        })
+        .join("");
+
+    if (isAllMode) {
+      const gm = computeGlobalMetrics();
+      const gLevel = getScoreLevel(gm.avgScore);
+      document.getElementById("institution-hero").innerHTML = `
+        <div>
+          <div class="inst-code">VISTA CONSOLIDADA · 5 INSTITUCIONES</div>
+          <h2 style="margin:4px 0 0;font-size:20px">Matriz Transversal de Obligaciones Legales</h2>
+          <div class="inst-hero-meta">
+            <span>📋 ${gm.totalObligations} obligaciones totales</span>
+            <span>⚠️ ${gm.totalFindings} hallazgos (${gm.criticalPending} críticos)</span>
+            <span>💰 Exposición activa: <strong>${formatUsd(gm.exposureAtRisk)}</strong></span>
+          </div>
+          <div class="inst-scope-line"><strong>Modo de visualización:</strong> Consulta combinada por institución, riesgo, estado y palabra clave.</div>
         </div>
-        ${inst.regulator ? `<div class="inst-scope-line"><strong>Fiscalizadores:</strong> ${esc(inst.regulator)}</div>` : ""}
-        ${inst.scopeSummary ? `<div class="inst-scope-line"><strong>Alcance operativo:</strong> ${esc(inst.scopeSummary)}</div>` : ""}
-        <div class="tag-list" style="margin-top:12px">
-          ${inst.frameworks.map((fw) => `<span class="tag">${esc(fw)}</span>`).join("")}
+        <div class="score-ring-box">
+          ${renderScoreSvg(gm.avgScore, gLevel.color)}
+          <div class="score-ring-text">
+            <strong style="color:${gLevel.color}">${gm.avgScore}%</strong>
+            <span>${gLevel.label}</span>
+          </div>
         </div>
-      </div>
-      <div class="score-ring-box">
-        ${renderScoreSvg(m.score, m.level.color)}
-        <div class="score-ring-text">
-          <strong style="color:${m.level.color}">${m.score}%</strong>
-          <span>${m.level.label}</span>
+      `;
+    } else if (selectedInst) {
+      const m = computeInstitutionMetrics(selectedInst);
+      document.getElementById("institution-hero").innerHTML = `
+        <div>
+          <div class="inst-code">${esc(selectedInst.code)} · ${esc(selectedInst.sector)}</div>
+          <h2 style="margin:4px 0 0;font-size:20px">${esc(selectedInst.name)}</h2>
+          <div class="inst-hero-meta">
+            <span>👤 ${esc(safeText(selectedInst.officer, "Oficialía sin asignar"))}</span>
+            <span>📋 ${m.total} obligaciones (100% ponderado)</span>
+            <span>⚠️ ${m.criticalBreaches} brechas críticas</span>
+            <span>💰 Exposición activa: <strong>${formatUsd(m.exposureAtRisk)}</strong></span>
+          </div>
+          ${selectedInst.regulator ? `<div class="inst-scope-line"><strong>Fiscalizadores:</strong> ${esc(selectedInst.regulator)}</div>` : ""}
+          ${selectedInst.scopeSummary ? `<div class="inst-scope-line"><strong>Alcance operativo:</strong> ${esc(selectedInst.scopeSummary)}</div>` : ""}
+          <div class="tag-list" style="margin-top:12px">
+            ${selectedInst.frameworks.map((fw) => `<span class="tag">${esc(fw)}</span>`).join("")}
+          </div>
         </div>
-      </div>
-    `;
+        <div class="score-ring-box">
+          ${renderScoreSvg(m.score, m.level.color)}
+          <div class="score-ring-text">
+            <strong style="color:${m.level.color}">${m.score}%</strong>
+            <span>${m.level.label}</span>
+          </div>
+        </div>
+      `;
+    }
 
     const query = (document.getElementById("search-obligations").value || "").trim().toLowerCase();
     const statusFilter = document.getElementById("filter-status").value;
     const riskFilter = document.getElementById("filter-risk").value;
 
-    const filtered = inst.obligations.filter((item) => {
-      if (statusFilter !== "all" && item.status !== statusFilter) return false;
-      if (riskFilter !== "all" && item.risk !== riskFilter) return false;
-      if (query) {
-        const haystack = `${item.id} ${item.norm} ${item.title} ${item.owner} ${item.evidence} ${item.verificationMethod || ""}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
+    const targetInstitutions = isAllMode ? state.institutions : selectedInst ? [selectedInst] : [];
+    const filtered = [];
+
+    for (const inst of targetInstitutions) {
+      for (const item of inst.obligations) {
+        if (statusFilter !== "all" && item.status !== statusFilter) continue;
+        if (riskFilter !== "all" && item.risk !== riskFilter) continue;
+        if (query) {
+          const haystack = `${inst.code} ${inst.shortName} ${item.id} ${item.norm || ""} ${item.title || ""} ${item.owner || ""} ${item.evidence || ""} ${item.verificationMethod || ""} ${item.action || ""}`.toLowerCase();
+          if (!haystack.includes(query)) continue;
+        }
+        filtered.push({ inst, item });
       }
-      return true;
-    });
+    }
 
     const tbody = document.getElementById("obligations-tbody");
     if (!filtered.length) {
@@ -411,45 +621,61 @@
     }
 
     tbody.innerHTML = filtered
-      .map((item) => {
+      .map(({ inst, item }) => {
         const exposure = getItemExposureAtRisk(item);
         const totalExp = Number(item.penaltyExposure) || 0;
         const checklistDone = Array.isArray(item.checklist)
           ? item.checklist.filter((c) => c.done).length
           : 0;
         const checklistTotal = Array.isArray(item.checklist) ? item.checklist.length : 0;
+        const statusMeta = STATUS_META[item.status] || STATUS_META.nocumple;
+        const remInfo = getRemediationInfo(item);
+        const ownerText = safeText(item.owner, "Área sin asignar");
+        const evidenceText = safeText(item.evidence, "Pendiente de respaldo documental");
+        const deadlineText = safeText(item.deadline, "Sin fecha límite");
+        const actionSummary = safeText(item.action, "Sin plan de acción registrado");
+
+        const statusCell = isCurator
+          ? `<select class="status-select ${esc(item.status)}" data-status-inst="${esc(inst.id)}" data-status-item="${esc(item.id)}">
+               <option value="cumple" ${item.status === "cumple" ? "selected" : ""}>Cumple</option>
+               <option value="parcial" ${item.status === "parcial" ? "selected" : ""}>Cumple Parcial</option>
+               <option value="nocumple" ${item.status === "nocumple" ? "selected" : ""}>No Cumple</option>
+               <option value="noaplica" ${item.status === "noaplica" ? "selected" : ""}>No Aplica</option>
+             </select>`
+          : `<span class="badge ${statusMeta.badgeClass}">${esc(statusMeta.label)}</span>`;
 
         return `
           <tr>
-            <td><strong>${esc(item.id)}</strong></td>
             <td>
-              <div style="font-weight:600">${esc(item.norm)}</div>
-              <div class="req-evidence">Periodicidad: ${esc(item.periodicity || "Trimestral")} · ${esc(item.owner)}</div>
+              <strong>${esc(item.id)}</strong>
+              ${isAllMode ? `<div class="req-evidence">${esc(inst.code)} · ${esc(inst.shortName)}</div>` : ""}
             </td>
             <td>
-              <div class="req-title">${esc(item.title)}</div>
-              <div class="req-evidence">Evidencia: ${esc(item.evidence)}</div>
-              ${item.verificationMethod ? `<div class="req-evidence">Verificación: ${esc(item.verificationMethod)}${checklistTotal ? ` · Checklist ${checklistDone}/${checklistTotal}` : ""}</div>` : ""}
+              <div style="font-weight:600">${esc(safeText(item.norm, "Norma no especificada"))}</div>
+              <div class="req-evidence"><strong>Responsable:</strong> ${esc(ownerText)}</div>
+              <div class="req-evidence">Periodicidad: ${esc(safeText(item.periodicity, "Trimestral"))}</div>
             </td>
-            <td style="font-variant-numeric:tabular-nums;font-weight:700">${item.weight}%</td>
             <td>
-              <div><span class="badge ${RISK_CLASS[item.risk] || "badge-neutral"}">${esc(item.risk)}</span></div>
-              <div class="exposure-pill ${exposure === 0 ? "covered" : ""}" title="${esc(item.sanctionType || "Multa o sanción estimada")}">
+              <div class="req-title">${esc(safeText(item.title, "Obligación sin título"))}</div>
+              <div class="req-evidence"><strong>Evidencia:</strong> ${esc(evidenceText)}</div>
+              ${item.verificationMethod ? `<div class="req-evidence"><strong>Verificación:</strong> ${esc(item.verificationMethod)}${checklistTotal ? ` · Checklist ${checklistDone}/${checklistTotal}` : ""}</div>` : ""}
+            </td>
+            <td style="font-variant-numeric:tabular-nums;font-weight:700">${Number(item.weight) || 0}%</td>
+            <td>
+              <div><span class="badge ${RISK_CLASS[item.risk] || "badge-neutral"}">${esc(safeText(item.risk, "Medio"))}</span></div>
+              <div class="exposure-pill ${exposure === 0 ? "covered" : ""}" title="${esc(safeText(item.sanctionType, "Multa o sanción estimada"))}">
                 ${exposure > 0 ? `Riesgo: ${formatUsd(exposure)}` : `Cubierto (${formatUsd(totalExp)})`}
               </div>
             </td>
-            <td style="white-space:nowrap;font-variant-numeric:tabular-nums">${esc(item.deadline)}</td>
             <td>
-              <select class="status-select ${esc(item.status)}" data-status-inst="${esc(inst.id)}" data-status-item="${esc(item.id)}">
-                <option value="cumple" ${item.status === "cumple" ? "selected" : ""}>Cumple</option>
-                <option value="parcial" ${item.status === "parcial" ? "selected" : ""}>Cumple Parcial</option>
-                <option value="nocumple" ${item.status === "nocumple" ? "selected" : ""}>No Cumple</option>
-                <option value="noaplica" ${item.status === "noaplica" ? "selected" : ""}>No Aplica</option>
-              </select>
+              <div style="white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600">${esc(deadlineText)}</div>
+              <div style="margin-top:4px"><span class="badge ${remInfo.badgeClass}">${esc(remInfo.label)}</span></div>
+              ${item.status === "nocumple" || item.status === "parcial" ? `<div class="req-evidence" title="${esc(actionSummary)}">${esc(actionSummary.slice(0, 68))}${actionSummary.length > 68 ? "…" : ""}</div>` : ""}
             </td>
+            <td>${statusCell}</td>
             <td>
               <button class="btn btn-outline btn-sm" data-edit-inst="${esc(inst.id)}" data-edit-item="${esc(item.id)}">
-                Detalle
+                ${isCurator ? "Editar" : "Ver detalle"}
               </button>
             </td>
           </tr>
@@ -466,13 +692,20 @@
     instSelect.value = prevInst;
 
     const riskFilter = document.getElementById("findings-filter-risk").value;
+    const statusFilter = document.getElementById("findings-filter-status")?.value || "all";
+    const query = (document.getElementById("findings-search")?.value || "").trim().toLowerCase();
     const rows = [];
 
     for (const inst of state.institutions) {
       if (prevInst !== "all" && inst.id !== prevInst) continue;
       for (const item of inst.obligations) {
         if (item.status !== "nocumple" && item.status !== "parcial") continue;
+        if (statusFilter !== "all" && item.status !== statusFilter) continue;
         if (riskFilter !== "all" && item.risk !== riskFilter) continue;
+        if (query) {
+          const haystack = `${inst.code} ${inst.shortName} ${item.id} ${item.norm || ""} ${item.title || ""} ${item.owner || ""} ${item.evidence || ""} ${item.finding || ""} ${item.action || ""}`.toLowerCase();
+          if (!haystack.includes(query)) continue;
+        }
         rows.push({ inst, item, exposure: getItemExposureAtRisk(item) });
       }
     }
@@ -487,25 +720,28 @@
 
     container.innerHTML = rows
       .map(({ inst, item, exposure }) => {
-        const st = STATUS_META[item.status];
+        const st = STATUS_META[item.status] || STATUS_META.nocumple;
+        const remInfo = getRemediationInfo(item);
         return `
           <div class="finding-card ${item.status === "parcial" ? "parcial" : ""}">
             <div class="finding-head">
               <span class="badge badge-neutral">${esc(inst.code)} · ${esc(inst.shortName)}</span>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <span class="badge ${RISK_CLASS[item.risk] || "badge-neutral"}">${esc(item.risk)}</span>
+                <span class="badge ${RISK_CLASS[item.risk] || "badge-neutral"}">${esc(safeText(item.risk, "Medio"))}</span>
                 <span class="badge ${st.badgeClass}">${st.label}</span>
+                <span class="badge ${remInfo.badgeClass}">${esc(remInfo.label)}</span>
               </div>
             </div>
-            <strong>${esc(item.id)} — ${esc(item.title)}</strong>
-            <div style="font-size:12.5px;color:#475569"><strong>Norma:</strong> ${esc(item.norm)} (${esc(item.periodicity || "Trimestral")})</div>
-            <div style="font-size:12.5px"><strong>Exposición Sancionatoria:</strong> <span style="color:#b91c1c;font-weight:700">${formatUsd(exposure)}</span> · ${esc(item.sanctionType || "Sanción regulatoria")}</div>
-            <div style="font-size:12.5px"><strong>Hallazgo:</strong> ${esc(item.finding || "Sin hallazgo registrado")}</div>
-            <div style="font-size:12.5px"><strong>Plan de Acción:</strong> ${esc(item.action || "Pendiente de definir")}</div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:12px;color:#64748b">
-              <span>📅 Límite: ${esc(item.deadline)} · ${esc(item.owner)}</span>
+            <strong>${esc(item.id)} — ${esc(safeText(item.title, "Obligación sin título"))}</strong>
+            <div style="font-size:12.5px;color:#475569"><strong>Norma:</strong> ${esc(safeText(item.norm, "No especificada"))} (${esc(safeText(item.periodicity, "Trimestral"))})</div>
+            <div style="font-size:12.5px"><strong>Exposición Sancionatoria:</strong> <span style="color:#b91c1c;font-weight:700">${formatUsd(exposure)}</span> · ${esc(safeText(item.sanctionType, "Sanción regulatoria"))}</div>
+            <div style="font-size:12.5px"><strong>Evidencia documental:</strong> ${esc(safeText(item.evidence, "Pendiente de respaldo documental"))}</div>
+            <div style="font-size:12.5px"><strong>Hallazgo:</strong> ${esc(safeText(item.finding, "Sin hallazgo registrado"))}</div>
+            <div style="font-size:12.5px"><strong>Plan de Remediación:</strong> ${esc(safeText(item.action, "Pendiente de definir"))}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:12px;color:#64748b">
+              <span>📅 Límite: ${esc(safeText(item.deadline, "Sin fecha"))} · 👤 ${esc(safeText(item.owner, "Área sin asignar"))}</span>
               <button class="btn btn-outline btn-sm" data-edit-inst="${esc(inst.id)}" data-edit-item="${esc(item.id)}">
-                Actualizar
+                ${isCurator ? "Actualizar" : "Ver trazabilidad"}
               </button>
             </div>
           </div>
@@ -866,13 +1102,45 @@
     updateCostSimulator();
   }
 
+  function syncCuratorUI() {
+    const modeBadge = document.getElementById("access-mode-badge");
+    const curatorBtn = document.getElementById("btn-curator-access");
+
+    if (modeBadge) {
+      modeBadge.textContent = isCurator ? "Modo Curador" : "Modo Consulta";
+      modeBadge.className = `mode-badge ${isCurator ? "mode-curator" : "mode-public"}`;
+    }
+    if (curatorBtn) {
+      curatorBtn.innerHTML = isCurator ? "🔓 Salir Curador" : "🔒 Acceso Curador";
+      curatorBtn.classList.toggle("btn-curator-active", isCurator);
+    }
+
+    document.querySelectorAll("[data-curator-only]").forEach((el) => {
+      el.classList.toggle("hidden", !isCurator);
+    });
+  }
+
   function renderAll() {
+    syncCuratorUI();
     renderSidebar();
     if (activeView === "dashboard") renderDashboard();
     if (activeView === "institution") renderInstitutionView();
     if (activeView === "findings") renderFindingsView();
     if (activeView === "report") renderReportView();
     if (activeView === "business") renderBusinessView();
+  }
+
+  function openCuratorModal() {
+    const form = document.getElementById("form-curator");
+    const err = document.getElementById("curator-error");
+    const input = document.getElementById("curator-pin-input");
+    if (form) form.reset();
+    if (err) {
+      err.textContent = "";
+      err.classList.add("hidden");
+    }
+    document.getElementById("modal-curator").classList.remove("hidden");
+    setTimeout(() => input?.focus(), 40);
   }
 
   function openDetailModal(instId, itemId) {
@@ -882,11 +1150,11 @@
 
     document.getElementById("detail-inst-id").value = inst.id;
     document.getElementById("detail-item-id").value = item.id;
-    document.getElementById("modal-detail-code").textContent = `${inst.code} · ${item.id} · Peso ${item.weight}% · Riesgo ${item.risk}`;
-    document.getElementById("modal-detail-title").textContent = item.title;
+    document.getElementById("modal-detail-code").textContent = `${inst.code} · ${item.id} · Peso ${Number(item.weight) || 0}% · Riesgo ${safeText(item.risk, "Medio")}`;
+    document.getElementById("modal-detail-title").textContent = safeText(item.title, "Detalle de Obligación Legal");
     document.getElementById("detail-meta-box").innerHTML = `
       <div><strong>Institución:</strong> ${esc(inst.name)}</div>
-      <div style="margin-top:4px"><strong>Norma / Artículo:</strong> ${esc(item.norm)}</div>
+      <div style="margin-top:4px"><strong>Norma / Artículo:</strong> ${esc(safeText(item.norm, "No especificada"))}</div>
       ${item.verificationMethod ? `<div style="margin-top:4px"><strong>Método de Verificación:</strong> ${esc(item.verificationMethod)}</div>` : ""}
       ${item.sanctionType ? `<div style="margin-top:4px"><strong>Sanción / Riesgo Legal:</strong> ${esc(item.sanctionType)}</div>` : ""}
     `;
@@ -905,7 +1173,7 @@
           .map(
             (chk, idx) => `
               <label class="checklist-item">
-                <input type="checkbox" data-checklist-idx="${idx}" ${chk.done ? "checked" : ""} />
+                <input type="checkbox" data-checklist-idx="${idx}" ${chk.done ? "checked" : ""} ${isCurator ? "" : "disabled"} />
                 <span>${esc(chk.text)}</span>
               </label>
             `
@@ -917,29 +1185,139 @@
       checklistBox.innerHTML = "";
     }
 
-    document.getElementById("detail-status").value = item.status;
-    document.getElementById("detail-owner").value = item.owner;
-    document.getElementById("detail-deadline").value = item.deadline;
+    const fieldIds = [
+      "detail-status",
+      "detail-owner",
+      "detail-deadline",
+      "detail-exposure",
+      "detail-periodicity",
+      "detail-evidence",
+      "detail-finding",
+      "detail-action"
+    ];
+
+    document.getElementById("detail-status").value = item.status || "nocumple";
+    document.getElementById("detail-owner").value = item.owner || "";
+    document.getElementById("detail-deadline").value = item.deadline || "";
     document.getElementById("detail-exposure").value = Number(item.penaltyExposure) || 0;
     document.getElementById("detail-periodicity").value = item.periodicity || "Trimestral";
-    document.getElementById("detail-evidence").value = item.evidence;
+    document.getElementById("detail-evidence").value = item.evidence || "";
     document.getElementById("detail-finding").value = item.finding || "";
     document.getElementById("detail-action").value = item.action || "";
+
+    fieldIds.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !isCurator;
+    });
+
+    const roBanner = document.getElementById("detail-readonly-banner");
+    const saveBtn = document.getElementById("detail-save-btn");
+    const cancelBtn = document.getElementById("detail-cancel-btn");
+    if (roBanner) roBanner.classList.toggle("hidden", isCurator);
+    if (saveBtn) saveBtn.classList.toggle("hidden", !isCurator);
+    if (cancelBtn) cancelBtn.textContent = isCurator ? "Cancelar" : "Cerrar";
 
     document.getElementById("modal-detail").classList.remove("hidden");
   }
 
   function openNewModal() {
+    if (!isCurator) {
+      showToast("Modo consulta: activa Acceso Curador para agregar obligaciones");
+      return;
+    }
     const select = document.getElementById("new-inst-id");
     select.innerHTML = state.institutions
       .map((i) => `<option value="${esc(i.id)}">${esc(i.code)} · ${esc(i.name)}</option>`)
       .join("");
-    if (activeInstitutionId) select.value = activeInstitutionId;
+    if (activeInstitutionId && activeInstitutionId !== "all") {
+      select.value = activeInstitutionId;
+    }
     document.getElementById("modal-new").classList.remove("hidden");
   }
 
   function closeModal(id) {
     document.getElementById(id).classList.add("hidden");
+  }
+
+  function csvCell(value) {
+    const text = String(value ?? "").replace(/\r?\n/g, " ");
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+
+  function exportJson() {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      ...state,
+      activityLog
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `evaluacion-cumplimiento-legal-${state.auditCycle}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Archivo JSON exportado");
+  }
+
+  function exportCsv() {
+    const headers = [
+      "Código Institución",
+      "Institución",
+      "Código Obligación",
+      "Norma",
+      "Obligación Legal",
+      "Estado",
+      "Estado Remediación",
+      "Riesgo",
+      "Peso (%)",
+      "Exposición Máxima (USD)",
+      "Exposición Activa (USD)",
+      "Responsable / Área",
+      "Fecha Límite",
+      "Periodicidad",
+      "Evidencia Documental",
+      "Hallazgo",
+      "Plan de Acción"
+    ];
+
+    const lines = [headers.map(csvCell).join(",")];
+    for (const inst of state.institutions) {
+      for (const item of inst.obligations) {
+        const st = STATUS_META[item.status] || STATUS_META.nocumple;
+        const rem = getRemediationInfo(item);
+        const row = [
+          inst.code,
+          inst.name,
+          item.id,
+          safeText(item.norm, ""),
+          safeText(item.title, ""),
+          st.label,
+          rem.label,
+          safeText(item.risk, ""),
+          Number(item.weight) || 0,
+          Number(item.penaltyExposure) || 0,
+          getItemExposureAtRisk(item),
+          safeText(item.owner, "Área sin asignar"),
+          safeText(item.deadline, "Sin fecha"),
+          safeText(item.periodicity, "Trimestral"),
+          safeText(item.evidence, "Sin evidencia"),
+          safeText(item.finding, ""),
+          safeText(item.action, "")
+        ];
+        lines.push(row.map(csvCell).join(","));
+      }
+    }
+
+    const csvContent = "\uFEFF" + lines.join("\r\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `matriz-cumplimiento-sicl-${state.auditCycle}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Matriz CSV (compatible con Excel) exportada");
   }
 
   // Event delegation
@@ -979,21 +1357,35 @@
   document.addEventListener("change", (e) => {
     const statusSel = e.target.closest("[data-status-item]");
     if (statusSel) {
+      if (!isCurator) {
+        renderInstitutionView();
+        showToast("Modo consulta: activa Acceso Curador para editar");
+        return;
+      }
       const inst = state.institutions.find((i) => i.id === statusSel.dataset.statusInst);
       const item = inst?.obligations.find((o) => o.id === statusSel.dataset.statusItem);
       if (item) {
+        const prevLabel = (STATUS_META[item.status] || STATUS_META.nocumple).label;
         item.status = statusSel.value;
+        const nextLabel = (STATUS_META[item.status] || STATUS_META.nocumple).label;
         saveState();
+        recordActivity("Edición de estado", `${inst.code} · ${item.id}`, `${prevLabel} → ${nextLabel}`);
         renderAll();
-        showToast(`${item.id} actualizado a "${STATUS_META[item.status].label}"`);
+        showToast(`${item.id} actualizado a "${nextLabel}"`);
       }
+      return;
+    }
+
+    if (e.target.id === "filter-institution") {
+      activeInstitutionId = e.target.value || "all";
+      renderInstitutionView();
       return;
     }
 
     if (["filter-status", "filter-risk"].includes(e.target.id)) {
       renderInstitutionView();
     }
-    if (["findings-filter-inst", "findings-filter-risk"].includes(e.target.id)) {
+    if (["findings-filter-inst", "findings-filter-risk", "findings-filter-status"].includes(e.target.id)) {
       renderFindingsView();
     }
     if (["sim-deploy", "sim-insts", "sim-support"].includes(e.target.id)) {
@@ -1002,11 +1394,48 @@
   });
 
   document.getElementById("search-obligations").addEventListener("input", renderInstitutionView);
+  document.getElementById("findings-search")?.addEventListener("input", renderFindingsView);
   document.getElementById("btn-new-criterion").addEventListener("click", openNewModal);
   document.getElementById("btn-print-report").addEventListener("click", () => window.print());
+  document.getElementById("btn-export-json").addEventListener("click", exportJson);
+  document.getElementById("btn-export-csv")?.addEventListener("click", exportCsv);
+  document.getElementById("btn-report-csv")?.addEventListener("click", exportCsv);
+
+  document.getElementById("btn-curator-access")?.addEventListener("click", () => {
+    if (isCurator) {
+      setCuratorSession(false);
+      closeModal("modal-new");
+      renderAll();
+      showToast("Sesión de Curador cerrada (modo consulta activo)");
+    } else {
+      openCuratorModal();
+    }
+  });
+
+  document.getElementById("form-curator")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("curator-pin-input");
+    const err = document.getElementById("curator-error");
+    const pin = (input?.value || "").trim();
+
+    if (pin === CURATOR_CONFIG.defaultPin) {
+      setCuratorSession(true);
+      closeModal("modal-curator");
+      renderAll();
+      showToast("Modo Curador activado: edición habilitada");
+    } else if (err) {
+      err.textContent = "Clave/PIN incorrecto. Verifica e intenta nuevamente.";
+      err.classList.remove("hidden");
+      input?.select();
+    }
+  });
 
   document.getElementById("form-detail").addEventListener("submit", (e) => {
     e.preventDefault();
+    if (!isCurator) {
+      showToast("Modo consulta: activa Acceso Curador para guardar cambios");
+      return;
+    }
     const instId = document.getElementById("detail-inst-id").value;
     const itemId = document.getElementById("detail-item-id").value;
     const inst = state.institutions.find((i) => i.id === instId);
@@ -1030,6 +1459,11 @@
     }
 
     saveState();
+    recordActivity(
+      "Edición de ficha",
+      `${inst.code} · ${item.id}`,
+      `Estado: ${(STATUS_META[item.status] || STATUS_META.nocumple).label} · Resp.: ${safeText(item.owner, "Sin asignar")}`
+    );
     closeModal("modal-detail");
     renderAll();
     showToast(`Evaluación guardada para ${item.id}`);
@@ -1037,6 +1471,10 @@
 
   document.getElementById("form-new").addEventListener("submit", (e) => {
     e.preventDefault();
+    if (!isCurator) {
+      showToast("Modo consulta: activa Acceso Curador para crear obligaciones");
+      return;
+    }
     const instId = document.getElementById("new-inst-id").value;
     const inst = state.institutions.find((i) => i.id === instId);
     if (!inst) return;
@@ -1067,28 +1505,30 @@
 
     inst.obligations.push(newItem);
     saveState();
+    recordActivity("Creación", `${inst.code} · ${newItem.id}`, `${newItem.norm} (${newItem.risk})`);
     e.target.reset();
     closeModal("modal-new");
     setView("institution", inst.id);
     showToast(`Obligación ${newItem.id} agregada a ${inst.shortName}`);
   });
 
-  document.getElementById("btn-export-json").addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `evaluacion-cumplimiento-legal-${state.auditCycle}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast("Archivo JSON exportado");
-  });
-
   document.getElementById("btn-reset-data").addEventListener("click", () => {
-    state = deepClone(window.INITIAL_COMPLIANCE_DATA);
-    saveState();
+    if (!isCurator) {
+      showToast("Modo consulta: activa Acceso Curador para restaurar datos");
+      return;
+    }
+    state = DataStore.resetState();
+    recordActivity("Restauración", "Sistema completo", "Se restauraron los datos base de las 5 instituciones");
     renderAll();
     showToast("Datos base restaurados");
+  });
+
+  document.getElementById("btn-clear-activity")?.addEventListener("click", () => {
+    if (!isCurator) return;
+    activityLog = [];
+    DataStore.saveActivityLog(activityLog);
+    renderActivityLog();
+    showToast("Bitácora de actividad limpiada");
   });
 
   renderAll();
