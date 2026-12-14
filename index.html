@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SICL — Sistema de Evaluación de Cumplimiento Legal (5 Instituciones)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">⚖️</div>
+        <div>
+          <div class="brand-title">SICL · 5 Instituciones</div>
+          <div class="brand-sub">Evaluación de Cumplimiento Legal</div>
+        </div>
+      </div>
+
+      <nav class="nav-section" aria-label="Vistas principales">
+        <div class="nav-label">Vistas del Sistema</div>
+        <button class="nav-btn active" data-view="dashboard">
+          <span>📊</span>
+          <span>Panel Ejecutivo</span>
+        </button>
+        <button class="nav-btn" data-view="institution">
+          <span>🏛️</span>
+          <span>Evaluación por Institución</span>
+        </button>
+        <button class="nav-btn" data-view="findings">
+          <span>⚠️</span>
+          <span>Hallazgos y Remediación</span>
+          <span class="nav-pill" id="nav-findings-count">0</span>
+        </button>
+        <button class="nav-btn" data-view="report">
+          <span>📄</span>
+          <span>Informe Consolidado</span>
+        </button>
+        <button class="nav-btn" data-view="business">
+          <span>💼</span>
+          <span>Valor, Beneficiarios y Costos</span>
+        </button>
+      </nav>
+
+      <div class="nav-section">
+        <div class="nav-label">5 Instituciones Evaluadas</div>
+        <div id="sidebar-institutions" class="sidebar-inst-list"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-export-json" class="btn btn-secondary btn-sm full-width">
+          ⬇ Exportar Evaluación (JSON)
+        </button>
+        <button id="btn-reset-data" class="btn btn-ghost btn-sm full-width">
+          ↺ Restaurar Datos Base
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Panel Ejecutivo de Cumplimiento Legal</h1>
+          <p id="page-subtitle" class="subtitle">
+            Monitoreo normativo ponderado, evidencia documental y gestión de riesgos en 5 instituciones
+          </p>
+        </div>
+        <div class="topbar-actions">
+          <div class="audit-cycle-badge">
+            <span class="dot"></span>
+            <span>Ciclo Auditoría 2026-Q4</span>
+          </div>
+          <button id="btn-new-criterion" class="btn btn-primary">
+            + Nueva Obligación Legal
+          </button>
+        </div>
+      </header>
+
+      <!-- View: Dashboard -->
+      <section id="view-dashboard" class="view active">
+        <div class="kpi-grid" id="dashboard-kpis"></div>
+
+        <div class="grid-two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Comparativa de Cumplimiento por Institución</h2>
+                <p class="card-desc">Puntaje ponderado calculado en tiempo real según estado y peso normativo</p>
+              </div>
+            </div>
+            <div id="inst-comparison-bars" class="comparison-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Distribución de Obligaciones y Riesgo</h2>
+                <p class="card-desc">Consolidado de requisitos legales evaluados en las 5 entidades</p>
+              </div>
+            </div>
+            <div id="risk-distribution-panel" class="risk-panel"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Resumen Detallado de las 5 Instituciones</h2>
+              <p class="card-desc">Selecciona una institución para auditar sus obligaciones, evidencias y planes de acción</p>
+            </div>
+          </div>
+          <div id="dashboard-inst-cards" class="inst-cards-grid"></div>
+        </div>
+      </section>
+
+      <!-- View: Institution Evaluation -->
+      <section id="view-institution" class="view">
+        <div id="institution-tabs" class="inst-tabs"></div>
+        <div id="institution-hero" class="card inst-hero"></div>
+
+        <div class="card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Matriz de Obligaciones Legales Evaluables</h2>
+              <p class="card-desc">Actualiza el estado de cumplimiento o abre el detalle para registrar evidencias y planes correctivos</p>
+            </div>
+            <div class="filter-bar">
+              <input type="search" id="search-obligations" class="input" placeholder="Buscar norma, artículo o requisito..." />
+              <select id="filter-status" class="select">
+                <option value="all">Todos los estados</option>
+                <option value="cumple">Cumple (100%)</option>
+                <option value="parcial">Cumple Parcial (50%)</option>
+                <option value="nocumple">No Cumple (0%)</option>
+                <option value="noaplica">No Aplica</option>
+              </select>
+              <select id="filter-risk" class="select">
+                <option value="all">Todo nivel de riesgo</option>
+                <option value="Crítico">Riesgo Crítico</option>
+                <option value="Alto">Riesgo Alto</option>
+                <option value="Medio">Riesgo Medio</option>
+                <option value="Bajo">Riesgo Bajo</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Código</th>
+                  <th>Norma y Periodicidad</th>
+                  <th>Obligación, Evidencia y Verificación</th>
+                  <th>Peso</th>
+                  <th>Riesgo / Exposición</th>
+                  <th>Vencimiento</th>
+                  <th>Estado</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody id="obligations-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Findings & Remediation -->
+      <section id="view-findings" class="view">
+        <div class="card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Registro Transversal de Hallazgos y Planes de Remediación</h2>
+              <p class="card-desc">Obligaciones en estado "No Cumple" o "Cumple Parcial" en las 5 instituciones</p>
+            </div>
+            <div class="filter-bar">
+              <select id="findings-filter-inst" class="select">
+                <option value="all">Las 5 instituciones</option>
+              </select>
+              <select id="findings-filter-risk" class="select">
+                <option value="all">Todo riesgo</option>
+                <option value="Crítico">Crítico</option>
+                <option value="Alto">Alto</option>
+                <option value="Medio">Medio</option>
+                <option value="Bajo">Bajo</option>
+              </select>
+            </div>
+          </div>
+          <div id="findings-list" class="findings-grid"></div>
+        </div>
+      </section>
+
+      <!-- View: Consolidated Report -->
+      <section id="view-report" class="view">
+        <div class="card report-card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Acta e Informe Consolidado de Cumplimiento Legal</h2>
+              <p class="card-desc">Resumen ejecutivo listo para comité de auditoría o impresión</p>
+            </div>
+            <button id="btn-print-report" class="btn btn-primary">
+              🖨 Imprimir / Guardar PDF
+            </button>
+          </div>
+          <div id="report-content" class="report-body"></div>
+        </div>
+      </section>
+
+      <!-- View: Business Case, Beneficiaries & Costs -->
+      <section id="view-business" class="view">
+        <div id="business-content" class="business-wrap"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Edit Finding / Evidence -->
+  <div id="modal-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-detail-title">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <div id="modal-detail-code" class="badge badge-neutral"></div>
+          <h3 id="modal-detail-title">Detalle de Obligación Legal</h3>
+        </div>
+        <button class="icon-btn" data-close-modal="modal-detail" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="form-detail" class="modal-body">
+        <input type="hidden" id="detail-inst-id" />
+        <input type="hidden" id="detail-item-id" />
+
+        <div class="detail-meta-box" id="detail-meta-box"></div>
+
+        <div id="detail-checklist-box" class="checklist-box"></div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Estado de Evaluación</span>
+            <select id="detail-status" class="select">
+              <option value="cumple">Cumple (100%)</option>
+              <option value="parcial">Cumple Parcial (50%)</option>
+              <option value="nocumple">No Cumple (0%)</option>
+              <option value="noaplica">No Aplica (Excluido)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Área / Responsable</span>
+            <input type="text" id="detail-owner" class="input" required />
+          </label>
+          <label class="field">
+            <span>Fecha Límite / Compromiso</span>
+            <input type="date" id="detail-deadline" class="input" required />
+          </label>
+          <label class="field">
+            <span>Exposición Sancionatoria (USD)</span>
+            <input type="number" id="detail-exposure" class="input" min="0" step="500" required />
+          </label>
+          <label class="field">
+            <span>Periodicidad</span>
+            <input type="text" id="detail-periodicity" class="input" placeholder="Ej. Mensual / Trimestral" required />
+          </label>
+          <label class="field">
+            <span>Referencia de Evidencia Documental</span>
+            <input type="text" id="detail-evidence" class="input" placeholder="Ej. Acta N° 014-2026 / Repositorio SGSI" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Hallazgo Legal / Observación de Auditoría</span>
+          <textarea id="detail-finding" class="textarea" rows="3" placeholder="Describe brechas detectadas o validación documental..."></textarea>
+        </label>
+
+        <label class="field">
+          <span>Plan de Acción Correctiva</span>
+          <textarea id="detail-action" class="textarea" rows="3" placeholder="Medidas concretas para subsanar o mantener cumplimiento..."></textarea>
+        </label>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-detail">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar Evaluación</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: New Criterion -->
+  <div id="modal-new" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-new-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modal-new-title">Agregar Obligación Legal Evaluable</h3>
+        <button class="icon-btn" data-close-modal="modal-new" aria-label="Cerrar">✕</button>
+      </div>
+      <form id="form-new" class="modal-body">
+        <div class="form-grid">
+          <label class="field">
+            <span>Institución</span>
+            <select id="new-inst-id" class="select" required></select>
+          </label>
+          <label class="field">
+            <span>Norma / Artículo Legal</span>
+            <input type="text" id="new-norm" class="input" placeholder="Ej. Ley N° 29733 Art. 14" required />
+          </label>
+          <label class="field">
+            <span>Peso Ponderado (%)</span>
+            <input type="number" id="new-weight" class="input" min="1" max="100" value="15" required />
+          </label>
+          <label class="field">
+            <span>Nivel de Riesgo</span>
+            <select id="new-risk" class="select" required>
+              <option value="Crítico">Crítico</option>
+              <option value="Alto" selected>Alto</option>
+              <option value="Medio">Medio</option>
+              <option value="Bajo">Bajo</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Área Responsable</span>
+            <input type="text" id="new-owner" class="input" placeholder="Ej. Oficialía de Cumplimiento" required />
+          </label>
+          <label class="field">
+            <span>Fecha Límite</span>
+            <input type="date" id="new-deadline" class="input" value="2026-12-31" required />
+          </label>
+          <label class="field">
+            <span>Periodicidad</span>
+            <select id="new-periodicity" class="select" required>
+              <option value="Permanente">Permanente</option>
+              <option value="Mensual">Mensual</option>
+              <option value="Trimestral" selected>Trimestral</option>
+              <option value="Semestral">Semestral</option>
+              <option value="Anual">Anual</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Exposición por Multa / Sanción (USD)</span>
+            <input type="number" id="new-exposure" class="input" min="0" step="1000" value="35000" required />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Descripción del Requisito Legal</span>
+          <textarea id="new-title" class="textarea" rows="2" placeholder="Describe la obligación normativa específica a verificar..." required></textarea>
+        </label>
+
+        <label class="field">
+          <span>Evidencia Requerida</span>
+          <input type="text" id="new-evidence" class="input" placeholder="Ej. Registro firmado, informe trimestral, política aprobada" required />
+        </label>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-new">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Agregar Obligación</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
